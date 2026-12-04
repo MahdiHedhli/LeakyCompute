@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import sharp from "sharp";
+import { socialImageVersion } from "./social_preview_meta.mjs";
 
 const root = new URL("../", import.meta.url);
 const index = await readFile(new URL("public/index.html", root), "utf8");
@@ -33,21 +34,12 @@ for (const required of [
   assert.match(index, new RegExp(required), `missing social metadata: ${required}`);
 }
 
-const imageUrls = [
-  ...index.matchAll(
-    /https:\/\/leakycompute\.mahdihedhli\.com\/assets\/leakycompute-social-preview\.png\?v=([0-9]{14})/g
-  ),
-];
-assert.ok(imageUrls.length >= 3, "Open Graph, secure image, and Twitter must share the versioned card");
-assert.equal(
-  new Set(imageUrls.map((match) => match[0])).size,
-  1,
-  "every social metadata surface must use the same cache-busted card"
-);
-
-const metadata = await sharp(
-  fileURLToPath(new URL("public/assets/leakycompute-social-preview.png", root))
-).metadata();
+const imageVersion = socialImageVersion(index);
+const image = await readFile(new URL("public/assets/leakycompute-social-preview.png", root));
+if (!/^\d{14}$/.test(imageVersion)) {
+  assert.equal(imageVersion, createHash("sha256").update(image).digest("hex"), "card URL must match PNG bytes");
+}
+const metadata = await sharp(image).metadata();
 assert.equal(metadata.format, "png");
 assert.equal(metadata.width, 1200);
 assert.equal(metadata.height, 630);
@@ -70,14 +62,13 @@ assert.ok(
     discoveryWorkflow.indexOf("- name: Summarise"),
   "aggregate publication must complete before the governed workflow succeeds"
 );
-assert.match(
-  pagesWorkflow,
-  /workflow_run:[\s\S]*workflows: \["Refresh social preview"\]/
-);
-assert.match(
-  pagesWorkflow,
-  /github\.event\.workflow_run\.conclusion == 'success'/
-);
+assert.match(workflow, /changed: \$\{\{ steps\.commit\.outputs\.changed \}\}/);
+assert.match(workflow, /git push origin HEAD:main\n\s*echo "changed=true" >> "\$GITHUB_OUTPUT"/);
+assert.match(workflow, /needs: refresh\n\s*if: needs\.refresh\.outputs\.changed == 'true'/);
+assert.match(workflow, /uses: \.\/\.github\/workflows\/deploy-pages\.yml\s+with:\s+checkout_ref: main/);
+assert.match(pagesWorkflow, /workflow_call:\s+inputs:\s+checkout_ref:/);
+assert.match(pagesWorkflow, /ref: \$\{\{ inputs\.checkout_ref \|\| github\.sha \}\}/);
+assert.doesNotMatch(pagesWorkflow, /^  workflow_run:/m, "a successful no-op must skip Pages");
 
 console.log(
   "social preview checks passed (metadata, 1200x630 PNG, aggregate and Pages hooks, fail-closed refresh)"

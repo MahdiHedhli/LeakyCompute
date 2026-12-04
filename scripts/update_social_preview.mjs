@@ -1,16 +1,17 @@
 #!/usr/bin/env node
 
+import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import sharp from "sharp";
+import { SOCIAL_IMAGE_PREFIX, socialImageVersion } from "./social_preview_meta.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const BASE_IMAGE = path.join(ROOT, "public/assets/leakycompute-social-base.png");
 const OUTPUT_IMAGE = path.join(ROOT, "public/assets/leakycompute-social-preview.png");
 const INDEX_HTML = path.join(ROOT, "public/index.html");
 const API_BASE = (process.env.LEAKY_API_BASE || "https://api.leakycompute.mahdihedhli.com").replace(/\/+$/, "");
-const SOCIAL_IMAGE_URL = "https://leakycompute.mahdihedhli.com/assets/leakycompute-social-preview.png";
 
 function argValue(name) {
   const index = process.argv.indexOf(name);
@@ -41,8 +42,11 @@ function validateStats(stats, allowDegraded) {
   if (stats.control_plane_degraded === true && !allowDegraded) {
     throw new Error("strong control plane is degraded; preserving the last good social card");
   }
+  if (stats.control_plane_degraded !== undefined && typeof stats.control_plane_degraded !== "boolean") {
+    throw new Error("control_plane_degraded must be a boolean when present");
+  }
 
-  const updatedAt = new Date(stats.updated_at);
+  const updatedAt = new Date(typeof stats.updated_at === "string" ? stats.updated_at : NaN);
   if (!Number.isFinite(updatedAt.getTime())) {
     throw new Error("stats.updated_at is not a valid timestamp");
   }
@@ -127,34 +131,45 @@ function overlay({ archive, indexed, reverified, updatedAt }) {
   </svg>`);
 }
 
-function versionFor(updatedAt) {
-  return updatedAt.toISOString().replace(/\D/g, "").slice(0, 14);
-}
-
-async function updateMeta(version) {
+async function refresh() {
+  const stats = validateStats(await loadStats(), process.argv.includes("--allow-degraded"));
   const html = await readFile(INDEX_HTML, "utf8");
-  const nextUrl = `${SOCIAL_IMAGE_URL}?v=${version}`;
-  const pattern = new RegExp(`${SOCIAL_IMAGE_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\?v=[0-9]{14}`, "g");
-  const matches = html.match(pattern) || [];
-  if (matches.length < 2) {
-    throw new Error("index.html must contain both Open Graph and Twitter social-card URLs");
+  const currentVersion = socialImageVersion(html);
+  const png = await sharp(BASE_IMAGE)
+    .resize(1200, 630, { fit: "cover", position: "centre" })
+    .composite([{ input: overlay(stats), top: 0, left: 0 }])
+    .png({ compressionLevel: 9, adaptiveFiltering: true })
+    .toBuffer();
+  let previous;
+  try {
+    previous = await readFile(OUTPUT_IMAGE);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
   }
-  await writeFile(INDEX_HTML, html.replace(pattern, nextUrl));
+  const imageChanged = !previous?.equals(png);
+  const digest = createHash("sha256").update(png).digest("hex");
+  // An existing timestamp URL already serves these bytes. Migrate it on the
+  // next image change, without creating a metadata-only refresh.
+  if (!imageChanged && (currentVersion === digest || /^\d{14}$/.test(currentVersion))) {
+    console.log("Social preview already matches the displayed counts and UTC date.");
+    return;
+  }
+  if (currentVersion !== digest) {
+    const previousUrl = `content="${SOCIAL_IMAGE_PREFIX}${currentVersion}"`;
+    const nextUrl = `content="${SOCIAL_IMAGE_PREFIX}${digest}"`;
+    await writeFile(INDEX_HTML, html.replaceAll(previousUrl, nextUrl));
+  }
+  if (imageChanged) await writeFile(OUTPUT_IMAGE, png);
+  console.log(
+    `social preview updated: archive=${stats.archive}, indexed=${stats.indexed}, ` +
+    `reverified=${stats.reverified}, as_of=${stats.updatedAt.toISOString()}`
+  );
 }
 
-const stats = validateStats(
-  await loadStats(),
-  process.argv.includes("--allow-degraded")
-);
-
-await sharp(BASE_IMAGE)
-  .resize(1200, 630, { fit: "cover", position: "centre" })
-  .composite([{ input: overlay(stats), top: 0, left: 0 }])
-  .png({ compressionLevel: 9, adaptiveFiltering: true })
-  .toFile(OUTPUT_IMAGE);
-
-await updateMeta(versionFor(stats.updatedAt));
-console.log(
-  `social preview updated: archive=${stats.archive}, indexed=${stats.indexed}, ` +
-  `reverified=${stats.reverified}, as_of=${stats.updatedAt.toISOString()}`
-);
+try {
+  await refresh();
+} catch (error) {
+  // JSON parsers can include pieces of the response in their error messages.
+  console.error(error instanceof SyntaxError ? "stats response must be valid JSON" : error.message);
+  process.exitCode = 1;
+}

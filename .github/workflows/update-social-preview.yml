@@ -16,9 +16,6 @@ concurrency:
   group: social-preview
   cancel-in-progress: false
 
-permissions:
-  contents: write
-
 jobs:
   refresh:
     if: >-
@@ -26,6 +23,10 @@ jobs:
       github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,14 +46,29 @@ jobs:
         run: node scripts/update_social_preview.mjs
 
       - name: Commit a changed card
+        id: commit
         run: |
           set -euo pipefail
           if git diff --quiet -- public/index.html public/assets/leakycompute-social-preview.png; then
-            echo "Social preview already matches the current aggregate generation."
+            echo "Social preview already matches the displayed counts and date."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          node scripts/check_social_preview.mjs
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/index.html public/assets/leakycompute-social-preview.png
           git commit -m "chore: refresh social preview counts"
           git push origin HEAD:main
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: refresh
+    if: needs.refresh.outputs.changed == 'true'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/deploy-pages.yml
+    with:
+      checkout_ref: main

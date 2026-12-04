@@ -6,18 +6,14 @@ on:
     paths:
       - "public/**"
       - ".github/workflows/deploy-pages.yml"
-  # Commits pushed with GITHUB_TOKEN intentionally do not emit another push
-  # workflow. Deploy the card written by the isolated preview workflow when
-  # that workflow completes successfully instead.
-  workflow_run:
-    workflows: ["Refresh social preview"]
-    types: [completed]
+  # A preview commit made with GITHUB_TOKEN does not trigger the push hook.
+  # The refresh workflow calls this job after pushing a changed card.
+  workflow_call:
+    inputs:
+      checkout_ref:
+        type: string
+        required: true
   workflow_dispatch:
-
-permissions:
-  contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -25,9 +21,10 @@ concurrency:
 
 jobs:
   deploy:
-    if: >-
-      github.event_name != 'workflow_run' ||
-      github.event.workflow_run.conclusion == 'success'
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -35,6 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
           persist-credentials: false
       - name: Stamp asset URLs with a content hash
         run: |
