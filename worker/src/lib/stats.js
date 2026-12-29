@@ -120,6 +120,8 @@ export async function publicStatsPayload(env, live, { authoritative = null } = {
     // now, and what answered us — and adding them would manufacture a total
     // nobody measured. research_snapshot/live_instrumented below are the older
     // shape and stay until the page moves over.
+    // Completion time identifies the authoritative aggregate, unlike live activity.
+    aggregate_completed_at: authoritative?.completed_at || null,
     counts_note:
       "archive_snapshot, indexed_observed and reverified are three separate measurements with different provenance. They are never summed.",
     archive_snapshot: {

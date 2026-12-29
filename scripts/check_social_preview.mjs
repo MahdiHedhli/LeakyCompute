@@ -59,8 +59,8 @@ assert.match(workflow, /cron: "17 7 \* \* \*"/);
 assert.match(workflow, /permissions:\s*\n\s*contents: write/);
 assert.doesNotMatch(workflow, /\$\{\{\s*secrets\./, "preview refresh must use no repository secrets");
 assert.match(workflow, /run: npm ci/);
-assert.match(renderer, /control_plane_degraded === true/);
-assert.match(renderer, /preserving the last good social card/);
+assert.match(renderer, /validateStats\(/);
+assert.match(renderer, /currentVersion\(/);
 assert.match(
   discoveryWorkflow,
   /Publish current aggregate generation[\s\S]*\/v1\/admin\/control\/reconcile/

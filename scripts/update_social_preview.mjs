@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
-import { readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import process from "node:process";
 import sharp from "sharp";
+import { currentVersion, validateStats, versionFor } from "./social_preview_stats.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const BASE_IMAGE = path.join(ROOT, "public/assets/leakycompute-social-base.png");
@@ -17,13 +18,6 @@ function argValue(name) {
   return index === -1 ? null : process.argv[index + 1];
 }
 
-function integer(value, label) {
-  if (!Number.isSafeInteger(value) || value < 0 || value > 100_000_000) {
-    throw new Error(`${label} must be a bounded non-negative integer`);
-  }
-  return value;
-}
-
 function escapeXml(value) {
   return String(value).replace(/[&<>"']/g, (character) => ({
     "&": "&amp;",
@@ -32,33 +26,6 @@ function escapeXml(value) {
     '"': "&quot;",
     "'": "&apos;",
   })[character]);
-}
-
-function validateStats(stats, allowDegraded) {
-  if (!stats || typeof stats !== "object" || Array.isArray(stats)) {
-    throw new Error("stats response must be an object");
-  }
-  if (stats.control_plane_degraded === true && !allowDegraded) {
-    throw new Error("strong control plane is degraded; preserving the last good social card");
-  }
-
-  const updatedAt = new Date(stats.updated_at);
-  if (!Number.isFinite(updatedAt.getTime())) {
-    throw new Error("stats.updated_at is not a valid timestamp");
-  }
-  if (updatedAt.getTime() > Date.now() + 5 * 60 * 1000) {
-    throw new Error("stats.updated_at is unexpectedly in the future");
-  }
-
-  return {
-    archive: integer(stats.archive_snapshot?.hosts, "archive_snapshot.hosts"),
-    indexed: integer(
-      stats.indexed_observed?.records ?? stats.indexed_observed?.hosts,
-      "indexed_observed.records"
-    ),
-    reverified: integer(stats.reverified?.hosts, "reverified.hosts"),
-    updatedAt,
-  };
 }
 
 async function loadStats() {
@@ -127,33 +94,48 @@ function overlay({ archive, indexed, reverified, updatedAt }) {
   </svg>`);
 }
 
-function versionFor(updatedAt) {
-  return updatedAt.toISOString().replace(/\D/g, "").slice(0, 14);
-}
-
-async function updateMeta(version) {
-  const html = await readFile(INDEX_HTML, "utf8");
-  const nextUrl = `${SOCIAL_IMAGE_URL}?v=${version}`;
-  const pattern = new RegExp(`${SOCIAL_IMAGE_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\?v=[0-9]{14}`, "g");
-  const matches = html.match(pattern) || [];
-  if (matches.length < 2) {
-    throw new Error("index.html must contain both Open Graph and Twitter social-card URLs");
-  }
-  await writeFile(INDEX_HTML, html.replace(pattern, nextUrl));
-}
-
+const html = await readFile(INDEX_HTML, "utf8");
+const previousVersion = currentVersion(html, SOCIAL_IMAGE_URL);
 const stats = validateStats(
   await loadStats(),
-  process.argv.includes("--allow-degraded")
+  process.argv.includes("--allow-degraded"),
+  previousVersion
 );
+const version = versionFor(stats.updatedAt);
+if (version === previousVersion) {
+  console.log("Social preview already uses this aggregate version.");
+  process.exit(0);
+}
 
-await sharp(BASE_IMAGE)
+const nextHtml = html.replaceAll(`${SOCIAL_IMAGE_URL}?v=${previousVersion}`, `${SOCIAL_IMAGE_URL}?v=${version}`);
+const image = await sharp(BASE_IMAGE)
   .resize(1200, 630, { fit: "cover", position: "centre" })
   .composite([{ input: overlay(stats), top: 0, left: 0 }])
   .png({ compressionLevel: 9, adaptiveFiltering: true })
-  .toFile(OUTPUT_IMAGE);
+  .toBuffer();
 
-await updateMeta(versionFor(stats.updatedAt));
+// Stage both files before replacing either. Restore the image if metadata
+// replacement fails. The workflow commits the pair only after success.
+const staging = await mkdtemp(path.join(ROOT, "public", ".social-preview-"));
+try {
+  const stagedImage = path.join(staging, "preview.png");
+  const stagedHtml = path.join(staging, "index.html");
+  const backupImage = path.join(staging, "previous.png");
+  await Promise.all([
+    writeFile(stagedImage, image),
+    writeFile(stagedHtml, nextHtml),
+    copyFile(OUTPUT_IMAGE, backupImage),
+  ]);
+  await rename(stagedImage, OUTPUT_IMAGE);
+  try {
+    await rename(stagedHtml, INDEX_HTML);
+  } catch (error) {
+    await rename(backupImage, OUTPUT_IMAGE);
+    throw error;
+  }
+} finally {
+  await rm(staging, { recursive: true, force: true });
+}
 console.log(
   `social preview updated: archive=${stats.archive}, indexed=${stats.indexed}, ` +
   `reverified=${stats.reverified}, as_of=${stats.updatedAt.toISOString()}`

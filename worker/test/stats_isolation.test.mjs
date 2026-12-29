@@ -152,9 +152,10 @@ section("[S4] a completed empty generation overrides stale compatibility counter
   await env.KV.put("stats:corpus", JSON.stringify({ reverified_hosts: 99 }));
   await env.KV.put("stats:by_country_stack", JSON.stringify({ "US|ollama": 99 }));
   const stats = await publicStatsPayload(env, {}, {
-    authoritative: { dimensions: {}, last_reverified_at: null },
+    authoritative: { dimensions: {}, last_reverified_at: null, completed_at: "2026-12-29T02:20:17.000Z" },
   });
   await check("empty authoritative counts publish zero instead of stale KV totals", () => {
+    assert.equal(stats.aggregate_completed_at, "2026-12-29T02:20:17.000Z");
     assert.equal(stats.reverified.hosts, 0);
     assert.deepEqual(stats.geography.by_country_stack, {});
   });

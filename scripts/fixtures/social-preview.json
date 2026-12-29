@@ -1,0 +1,20 @@
+{
+  "now": "2026-12-29T03:00:00Z",
+  "previousVersion": "20261229022017",
+  "base": {
+    "updated_at": "2026-12-29T02:30:00Z",
+    "aggregate_completed_at": "2026-12-29T02:20:17Z",
+    "archive_snapshot": { "hosts": 19348 },
+    "indexed_observed": { "records": 120 },
+    "reverified": { "hosts": 80 }
+  },
+  "cases": [
+    { "name": "December 1 rollback", "stamp": "2026-12-01T12:00:00Z", "error": "stale" },
+    { "name": "recent rollback", "stamp": "2026-12-29T02:00:00Z", "error": "roll back" },
+    { "name": "unchanged version", "stamp": "2026-12-29T02:20:17Z" },
+    { "name": "new generation with retention decrease", "stamp": "2026-12-29T02:40:00Z", "reverified": 74 },
+    { "name": "future generation", "stamp": "2026-12-29T03:06:00Z", "error": "future" },
+    { "name": "missing completion", "stamp": null, "error": "missing or invalid" },
+    { "name": "invalid calendar date", "stamp": "2026-02-30T02:00:00Z", "error": "invalid" }
+  ]
+}
